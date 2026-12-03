@@ -1,0 +1,13 @@
+zone_id,general_type,zone_name,total_birds,total_length_m,mean_birds_survey,birds_per_100m_survey
+Z01,Gulls & Terns,Quarry,1,NA,0.027777777777777776,NA
+Z01,"Herons, Egrets, Ibis",Quarry,52,NA,1.4444444444444444,NA
+Z01,Shorebirds,Quarry,99,NA,2.75,NA
+Z02,Gulls & Terns,Western_Island,30,NA,0.8333333333333334,NA
+Z02,"Herons, Egrets, Ibis",Western_Island,57,NA,1.5833333333333333,NA
+Z02,Shorebirds,Western_Island,495,NA,13.75,NA
+Z03,Gulls & Terns,Beach,920,NA,25.555555555555557,NA
+Z03,"Herons, Egrets, Ibis",Beach,38,NA,1.0555555555555556,NA
+Z03,Shorebirds,Beach,1468,NA,40.77777777777778,NA
+Z04,Gulls & Terns,Eastern_Island,1,NA,0.027777777777777776,NA
+Z04,"Herons, Egrets, Ibis",Eastern_Island,26,NA,0.7222222222222222,NA
+Z04,Shorebirds,Eastern_Island,249,NA,6.916666666666667,NA
