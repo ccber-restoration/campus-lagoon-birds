@@ -43,7 +43,6 @@ survey_data_2018_2020_sf <- st_as_sf(survey_data_2018_2020,
 
 
 # summarize observations by substrate
-
 summary_substrate <- survey_data_2018_2020_sf |> 
   group_by(substrate) |> 
   summarize(n = n()) |> 
@@ -53,7 +52,6 @@ summary_substrate <- survey_data_2018_2020_sf |>
 survey_data_no_flyovers_2018_2020_sf <- survey_data_2018_2020_sf %>% 
   # filtering out flyovers and "air," assuming most "air" were actually flyovers
   filter(is.na(substrate) | substrate != "Flyover" & substrate !="Air") 
-         
     
 # after filtering out flyover and "air" observations, re-check which substrates are included:
 unique(survey_data_no_flyovers_2018_2020_sf$substrate)
@@ -191,15 +189,418 @@ shorebird_raster <- st_rasterize(
 # Plot the raster
 mapview(shorebird_raster, map.type = "Esri.WorldImagery")
 
+#Loading polygon zones from QGIS 
+lagoon_zones <- st_read(
+  "code/Xin/Campus_Lagoon_Zones.gpkg",
+  layer = "Campus_Lagoon_Zones"
+) |>
+  st_transform(crs = 32611) |>
+  st_make_valid()
 
-#st_rasterize()
 
-#  st_rasterize() st = to specify what attribute
+#zone summaries
+lagoon_zones |>
+  st_drop_geometry() |>
+  select(zone_id, zone_name)
 
-#template raster just covering extent of polygon
-# st_as_stars() |> 
+#checking zones 
+mapview(
+  lagoon_zones,
+  map.type = "Esri.WorldImagery",
+  alpha.regions = 0.4
+)
 
-#Size of the rasteration, what is the grid cell resolution, 10m to start
-# shift command M : |> 
+#Loading Polyline from QGIS
+shoreline_length <- st_read(
+  "code/Xin/Shoreline_Length.gpkg",
+  layer = "shoreline_length"
+) |>
+  st_transform(crs = 32611)
+
+#Recalculating the lengths of lines after projection, in metres
+
+shoreline_length$length_m <- as.numeric(
+  st_length(shoreline_length)
+)
+
+# Check the shoreline data
+shoreline_length |>
+  st_drop_geometry() |>
+  print()
+
+# 3.3 Filter bird functional groups ----
+
+# GOH - Use existing reprojected observations,
+# not birds_lagoon, which excludes the quarry.
+
+focal_groups <- c(
+  "Shorebirds",
+  "Herons, Egrets, Ibis",
+  "Cormorants",
+  "Kingfishers",
+  "Gulls & Terns"
+)
+
+birds_focal <- survey_data_projection |>
+  filter(general_type %in% focal_groups) |>
+  mutate(obs_id = row_number())
+
+# Check observations by functional group
+birds_focal |>
+  st_drop_geometry() |>
+  count(general_type)
+
+# Visualize focal groups
+mapview(
+  birds_focal,
+  zcol = "general_type",
+  map.type = "Esri.WorldImagery"
+)
+
+# 3.4 Assign bird observations to zones ----
+
+# Spatial join:
+# Each bird receives the zone_id and zone_name
+# of the polygon in which it is located.
+
+birds_by_zone <- st_join(
+  birds_focal,
+  lagoon_zones |>
+    select(zone_id, zone_name),
+  join = st_intersects,
+  left = TRUE
+)
+
+#filtering bird observations inside zones
+birds_inside <- birds_by_zone |>
+  filter(!is.na(zone_id))
+
+#filtering bird observations outside zones
+birds_outside <- birds_by_zone |>
+  filter(is.na(zone_id))
+
+#checking
+nrow(birds_inside)
+nrow(birds_outside)
+#checking "outside"
+birds_outside |>
+  st_drop_geometry() |>
+  count(general_type)
+
+#visualising birds outside
+mapview(
+  birds_outside,
+  map.type = "Esri.WorldImagery"
+)
+
+#visualising birds inside 
+mapview(
+  birds_inside,
+  map.type = "Esri.WorldImagery"
+)
+# 3.6 Summarize counts by functional group and zone ----
+
+# Check what the count variable contains
+summary(birds_inside$count)
+
+if (!is.numeric(birds_inside$count)) {
+  stop("The count variable must be numeric.")
+}
+
+if (anyNA(birds_inside$count)) {
+  warning("Some count values are missing. Check before interpreting totals.")
+}
+
+# Sum counts within each zone and functional group
+
+bird_zone_counts <- birds_inside |>
+  st_drop_geometry() |>
+  group_by(zone_id, general_type) |>
+  summarize(
+    n_observations = n(),
+    total_birds = sum(count, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(bird_zone_counts)
+
+# 3.7 Standardize by shoreline length ----
+shoreline_by_zone <- shoreline_length |>
+  st_drop_geometry() |>
+  group_by(zone_id) |>
+  summarize(
+    total_length_m = sum(length_m, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Check results
+print(shoreline_by_zone)
+
+# Density measure = recorded bird count
+# divided by eligible shoreline length.
+# Expressed as birds per 100 metres.
+
+bird_zone_density <- expand_grid(
+  zone_id = lagoon_zones$zone_id,
+  general_type = focal_groups
+) |>
+  left_join(
+    st_drop_geometry(lagoon_zones) |>
+      select(zone_id, zone_name),
+    by = "zone_id"
+  ) |>
+  left_join(
+    bird_zone_counts,
+    by = c("zone_id", "general_type")
+  ) |>
+  left_join(
+    shoreline_by_zone,
+    by = "zone_id"
+  ) |>
+  mutate(
+    n_observations = replace_na(n_observations, 0L),
+    total_birds = replace_na(total_birds, 0),
+    birds_per_100m = if_else(
+      !is.na(total_length_m) & total_length_m > 0,
+      total_birds / total_length_m * 100,
+      NA_real_
+    )
+  ) |>
+  select(
+    zone_id,
+    zone_name,
+    general_type,
+    n_observations,
+    total_birds,
+    total_length_m,
+    birds_per_100m
+  ) |>
+  arrange(zone_id, general_type)
+
+# View results
+print(bird_zone_density, n = Inf)
+
+# 3.8 Visualize functional group densities ----
+
+ggplot(
+  bird_zone_density,
+  aes(
+    x = zone_name,
+    y = birds_per_100m,
+    fill = general_type
+  )
+) +
+  geom_col(
+    position = "dodge",
+    na.rm = TRUE
+  ) +
+  labs(
+    title = "Bird Abundance by Shoreline Zone",
+    subtitle = "UCSB Campus Lagoon, 2018-2020",
+    x = "Zone",
+    y = "Recorded birds per 100 m shoreline",
+    fill = "Functional Group"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+
+# 5. Final Shoreline Analysis 
+
+# 5.1 Combine shoreline lengths 
+
+# Original shoreline layer already loaded as shoreline_length
+
+shoreline_length$length_m <- as.numeric(
+  st_length(shoreline_length)
+)
+
+# Import new interior shoreline
+shoreline_interior <- st_read(
+  "code/Xin/Interior_Shoreline_Length.gpkg"
+) |>
+  st_transform(crs = 32611)
+
+shoreline_interior$zone_id <- "Z05"
+
+shoreline_interior$length_m <- as.numeric(
+  st_length(shoreline_interior)
+)
+
+# Combine original zones and interior shoreline
+shoreline_combined <- bind_rows(
+  shoreline_length |>
+    filter(zone_id != "Z05") |>
+    st_drop_geometry() |>
+    select(zone_id, length_m),
+  
+  shoreline_interior |>
+    st_drop_geometry() |>
+    select(zone_id, length_m)
+)
+
+# Total length per zone
+shoreline_by_zone <- shoreline_combined |>
+  group_by(zone_id) |>
+  summarize(
+    total_length_m = sum(length_m),
+    .groups = "drop"
+  )
+
+print(shoreline_by_zone)
+
+
+# 5.2 Update polygon zones ----
+
+lagoon_zones <- st_read(
+  "code/Xin/Campus_Lagoon_Zones.gpkg",
+  layer = "Campus_Lagoon_Zones"
+) |>
+  st_transform(crs = 32611) |>
+  st_make_valid() |>
+  select(zone_id, zone_name) |>
+  group_by(zone_id, zone_name) |>
+  summarize(do_union = TRUE, .groups = "drop")
+
+
+# 5.3 Filter functional groups ----
+
+# Keep the three focal groups for the analysis
+focal_groups <- c(
+  "Shorebirds",
+  "Herons, Egrets, Ibis",
+  "Gulls & Terns"
+)
+
+birds_focal <- survey_data_projection |>
+  filter(general_type %in% focal_groups) |>
+  mutate(obs_id = row_number())
+
+# Assign bird observations to zones
+birds_by_zone <- st_join(
+  birds_focal,
+  lagoon_zones,
+  join = st_intersects,
+  left = TRUE
+)
+
+# Check overlapping zone assignments
+if (anyDuplicated(birds_by_zone$obs_id)) {
+  stop("Some birds were assigned to multiple zones.")
+}
+
+birds_inside <- birds_by_zone |>
+  filter(!is.na(zone_id))
+
+# Check observations falling outside zones
+birds_outside <- birds_by_zone |>
+  filter(is.na(zone_id))
+
+birds_outside |>
+  st_drop_geometry() |>
+  count(general_type) |>
+  print()
+
+# Check bird count data
+if (!is.numeric(birds_inside$count) ||
+    anyNA(birds_inside$count)) {
+  stop("Check the count column for missing/non-numeric values.")
+}
+
+
+# 5.4 Calculate average birds per survey ----
+
+# Assumes 36 comparable surveys in each zone
+n_surveys <- 36
+
+bird_zone_counts <- birds_inside |>
+  st_drop_geometry() |>
+  group_by(zone_id, general_type) |>
+  summarize(
+    total_birds = sum(count),
+    .groups = "drop"
+  )
+
+# Combine bird counts and shoreline lengths
+bird_zone_density <- expand_grid(
+  zone_id = lagoon_zones$zone_id,
+  general_type = focal_groups
+) |>
+  left_join(
+    st_drop_geometry(lagoon_zones),
+    by = "zone_id"
+  ) |>
+  left_join(
+    bird_zone_counts,
+    by = c("zone_id", "general_type")
+  ) |>
+  left_join(
+    shoreline_by_zone,
+    by = "zone_id"
+  ) |>
+  mutate(
+    total_birds = replace_na(total_birds, 0),
+    
+    # Average recorded birds per survey
+    mean_birds_survey = total_birds / n_surveys,
+    
+    # Average birds per 100m per survey
+    birds_per_100m_survey = if_else(
+      !is.na(total_length_m) & total_length_m > 0,
+      mean_birds_survey / total_length_m * 100,
+      NA_real_
+    )
+  ) |>
+  arrange(zone_id, general_type)
+
+print(bird_zone_density, n = Inf)
+
+
+# 5.5 Bar Chart ----
+
+bar_chart <- ggplot(
+  bird_zone_density,
+  aes(
+    x = zone_name,
+    y = birds_per_100m_survey,
+    fill = general_type
+  )
+) +
+  geom_col(position = "dodge", na.rm = TRUE) +
+  labs(
+    title = "Bird Abundance by Shoreline Zone",
+    subtitle = "UCSB Campus Lagoon, 2018-2020",
+    x = "Zone",
+    y = "Mean recorded birds per 100 m per survey",
+    fill = "Functional Group",
+    caption = "Assumes 36 comparable surveys per zone"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+
+print(bar_chart)
+
+# Save results
+write_csv(
+  bird_zone_density,
+  "code/Xin/bird_zone_density_final.csv"
+)
+
+ggsave(
+  "code/Xin/bird_zone_bar_chart.png",
+  plot = bar_chart,
+  width = 10,
+  height = 7,
+  dpi = 300
+)
 
 
